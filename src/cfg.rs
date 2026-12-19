@@ -31,7 +31,13 @@ pub struct Train {
     /// the top blocks of the encoder that carry the adapter
     pub blocks: usize,
     pub rank: usize,
+    /// the correction of the weights is `alpha / rank` times B·A
+    pub alpha: f64,
     pub lr: f64,
+    /// of AdamW
+    pub weight_decay: f64,
+    /// tokens the network may read in one phrase: a reading that goes round in a circle ends there
+    pub read_tokens_max: usize,
     pub epochs_per_round: u32,
     /// a round begins when the new phrases are this share of the window
     pub new_share_to_start: f64,
@@ -91,6 +97,15 @@ impl Cfg {
         if !(t.lr.is_finite() && t.lr > 0.0) {
             return bad("train.lr", "above 0");
         }
+        if !(t.alpha.is_finite() && t.alpha > 0.0) {
+            return bad("train.alpha", "above 0");
+        }
+        if !(t.weight_decay.is_finite() && t.weight_decay >= 0.0) {
+            return bad("train.weight_decay", "at least 0");
+        }
+        if t.read_tokens_max == 0 {
+            return bad("train.read_tokens_max", "at least 1");
+        }
         if t.epochs_per_round == 0 {
             return bad("train.epochs_per_round", "at least 1");
         }
@@ -125,7 +140,7 @@ mod tests {
         json!({
             "enabled": true,
             "collect": {"keep_days": 30, "disk_share": 0.01, "window_phrases": 500, "speaker_only": true},
-            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 10},
+            "train": {"target": "whisper", "blocks": 2, "rank": 8, "alpha": 16.0, "lr": 1e-4, "weight_decay": 0.01, "read_tokens_max": 200, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 10},
             "accept": {"confidence": 0.95, "resamples": 1000, "check_share": 0.2, "versions_kept": 3}
         })
     }
@@ -141,7 +156,7 @@ mod tests {
     fn a_node_that_is_on_carries_every_key() {
         let cfg = Cfg::parse(&full()).unwrap().unwrap();
         assert_eq!(cfg.collect.keep_days, 30);
-        for (group, key) in [("collect", "keep_days"), ("train", "rank"), ("train", "on_battery"), ("train", "phrases_per_word"), ("accept", "resamples")] {
+        for (group, key) in [("collect", "keep_days"), ("train", "rank"), ("train", "alpha"), ("train", "weight_decay"), ("train", "read_tokens_max"), ("train", "on_battery"), ("train", "phrases_per_word"), ("accept", "resamples")] {
             let mut node = full();
             node[group].as_object_mut().unwrap().remove(key);
             let refused = Cfg::parse(&node).unwrap_err();
@@ -185,6 +200,9 @@ mod tests {
             ("train", "target", json!("nobody")),
             ("train", "rank", json!(0)),
             ("train", "lr", json!(0.0)),
+            ("train", "alpha", json!(0.0)),
+            ("train", "weight_decay", json!(-0.1)),
+            ("train", "read_tokens_max", json!(0)),
             ("train", "phrases_per_word", json!(0)),
             ("train", "new_share_to_start", json!(0.0)),
             ("accept", "confidence", json!(1.0)),

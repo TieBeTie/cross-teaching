@@ -197,7 +197,10 @@ The application says when to learn and when to stop. A stop is asked for between
 | `collect.window_phrases` | $`N_w`$ | 500 |
 | `accept.check_share` | $`q`$ | 0.2 |
 | `train.rank` | $`r`$ | 8 |
+| `train.alpha` | $`\alpha`$ | 16 |
 | `train.lr` | step of AdamW | $`10^{-4}`$ |
+| `train.weight_decay` | decay of AdamW | 0.01 |
+| `train.read_tokens_max` | longest reading, tokens | 200 |
 | `train.epochs_per_round` | $`E`$ | 2 |
 | `train.phrases_per_word` | $`m`$ | 10 |
 | `accept.resamples` | $`R`$ | 1000 |

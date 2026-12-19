@@ -197,7 +197,7 @@ mod tests {
         Cfg::whole(&json!({
             "enabled": true,
             "collect": {"keep_days": 30, "disk_share": 0.01, "window_phrases": 500, "speaker_only": true},
-            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 2},
+            "train": {"target": "whisper", "blocks": 2, "rank": 8, "alpha": 16.0, "lr": 1e-4, "weight_decay": 0.01, "read_tokens_max": 200, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 2},
             "accept": {"confidence": 0.95, "resamples": 200, "check_share": 0.5, "versions_kept": 3}
         }))
         .unwrap()
