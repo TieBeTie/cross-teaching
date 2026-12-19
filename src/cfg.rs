@@ -14,7 +14,7 @@ pub struct Cfg {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Collect {
-    /// days a phrase lives
+    /// days a phrase lives; one with a mark lives while there is room
     pub keep_days: u32,
     /// the share of the disk the phrases may take: the oldest leave first
     pub disk_share: f64,
@@ -37,6 +37,8 @@ pub struct Train {
     pub new_share_to_start: f64,
     /// whether a round may run on the battery
     pub on_battery: bool,
+    /// phrases of one word a version is taught on at most: of more, the most unlike each other
+    pub phrases_per_word: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -95,6 +97,9 @@ impl Cfg {
         if !(t.new_share_to_start > 0.0 && t.new_share_to_start <= 1.0) {
             return bad("train.new_share_to_start", "in (0, 1]");
         }
+        if t.phrases_per_word == 0 {
+            return bad("train.phrases_per_word", "at least 1");
+        }
         if !share(a.confidence) {
             return bad("accept.confidence", "between 0 and 1");
         }
@@ -120,7 +125,7 @@ mod tests {
         json!({
             "enabled": true,
             "collect": {"keep_days": 30, "disk_share": 0.01, "window_phrases": 500, "speaker_only": true},
-            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false},
+            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 10},
             "accept": {"confidence": 0.95, "resamples": 1000, "check_share": 0.2, "versions_kept": 3}
         })
     }
@@ -136,7 +141,7 @@ mod tests {
     fn a_node_that_is_on_carries_every_key() {
         let cfg = Cfg::parse(&full()).unwrap().unwrap();
         assert_eq!(cfg.collect.keep_days, 30);
-        for (group, key) in [("collect", "keep_days"), ("train", "rank"), ("train", "on_battery"), ("accept", "resamples")] {
+        for (group, key) in [("collect", "keep_days"), ("train", "rank"), ("train", "on_battery"), ("train", "phrases_per_word"), ("accept", "resamples")] {
             let mut node = full();
             node[group].as_object_mut().unwrap().remove(key);
             let refused = Cfg::parse(&node).unwrap_err();
@@ -180,6 +185,7 @@ mod tests {
             ("train", "target", json!("nobody")),
             ("train", "rank", json!(0)),
             ("train", "lr", json!(0.0)),
+            ("train", "phrases_per_word", json!(0)),
             ("train", "new_share_to_start", json!(0.0)),
             ("accept", "confidence", json!(1.0)),
             ("accept", "resamples", json!(0)),

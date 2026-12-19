@@ -5,10 +5,12 @@
 //! the next time: all of it is in memory until a candidate is accepted, and only then is something written.
 use crate::accept::{verdict, Verdict};
 use crate::cfg::Cfg;
+use crate::choose::unlike;
 use crate::split::{part, Part};
 use crate::store::Store;
 use crate::versions::Versions;
-use crate::wer::{errors, rate};
+use crate::wer::{errors, rate, words};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +18,8 @@ use std::path::{Path, PathBuf};
 pub trait Pupil {
     /// What it reads in the phrase now.
     fn read(&mut self, wav: &Path) -> Result<String, String>;
+    /// The sound of the phrase as one vector, the same whatever it has learned: phrases that sound alike lie close.
+    fn vector(&mut self, wav: &Path) -> Result<Vec<f32>, String>;
     /// One step on the phrase with its text, towards the places of the text known to be said: the rest of the text
     /// is what stands around them and is not taught. None when `stop` said so before the step ended: then nothing
     /// changed.
@@ -39,7 +43,6 @@ pub enum Outcome {
     Rejected(String),
 }
 
-/// A phrase and its text.
 /// A phrase, its text and the places of the text known to be said.
 type Phrase = (PathBuf, String, Vec<Range<usize>>);
 
@@ -48,6 +51,9 @@ pub struct Round {
     seed: u64,
     /// my phrases with a word known to be said that it learns from, each with its text as it was said
     train: Vec<Phrase>,
+    /// the vectors of the phrases of words that have too many of them, until `train` is chosen
+    vectors: HashMap<PathBuf, Vec<f32>>,
+    chosen: bool,
     /// those it never learns from
     check: Vec<Phrase>,
     before: Vec<(usize, usize)>,
@@ -76,7 +82,7 @@ impl Round {
                 Part::Train => train.push((wav, text, said)),
             }
         }
-        Round { cfg: cfg.clone(), seed, train, check, before: Default::default(), after: Default::default(), started: false, steps: 0, losses: Vec::new() }
+        Round { cfg: cfg.clone(), seed, train, vectors: HashMap::new(), chosen: false, check, before: Default::default(), after: Default::default(), started: false, steps: 0, losses: Vec::new() }
     }
 
     /// The steps done so far.
@@ -84,13 +90,55 @@ impl Round {
         self.steps
     }
 
+    /// Leaves in `train` at most `train.phrases_per_word` phrases of each word known to be said, the most unlike each
+    /// other. A phrase with several such words stays when it is chosen for one of them. False when stopped.
+    fn choose(&mut self, pupil: &mut dyn Pupil, stop: &dyn Fn() -> bool) -> Result<bool, String> {
+        let most = self.cfg.train.phrases_per_word;
+        let mut of_word: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, (_, text, known)) in self.train.iter().enumerate() {
+            for word in known.iter().map(|k| words(&text[k.clone()]).join(" ")).collect::<HashSet<_>>() {
+                of_word.entry(word).or_default().push(i);
+            }
+        }
+        let mut keep = HashSet::new();
+        for phrases in of_word.values() {
+            if phrases.len() <= most {
+                keep.extend(phrases.iter().copied());
+                continue;
+            }
+            let mut vectors = Vec::new();
+            for &i in phrases {
+                let wav = &self.train[i].0;
+                if !self.vectors.contains_key(wav) {
+                    if stop() {
+                        return Ok(false);
+                    }
+                    self.vectors.insert(wav.clone(), pupil.vector(wav)?);
+                }
+                vectors.push(self.vectors[wav].clone());
+            }
+            keep.extend(unlike(&vectors, most).into_iter().map(|k| phrases[k]));
+        }
+        let mut i = 0;
+        self.train.retain(|_| {
+            i += 1;
+            keep.contains(&(i - 1))
+        });
+        self.vectors.clear();
+        self.chosen = true;
+        Ok(true)
+    }
+
     /// Goes on with the round until it ends or `stop` says so.
     pub fn run(&mut self, pupil: &mut dyn Pupil, versions: &Versions, stop: &dyn Fn() -> bool) -> Result<Outcome, String> {
         let drop = |pupil: &mut dyn Pupil, why: String| pupil.reset().map(|()| Outcome::Rejected(why));
-        let train = self.train.clone();
-        if train.is_empty() {
+        if self.train.is_empty() {
             return drop(pupil, "no phrase has a word known to be said".into());
         }
+        if !self.chosen && !self.choose(pupil, stop)? {
+            return Ok(Outcome::Stopped);
+        }
+        let train = self.train.clone();
         fn read_all(pupil: &mut dyn Pupil, set: &[Phrase], into: &mut Vec<(usize, usize)>, stop: &dyn Fn() -> bool) -> Result<bool, String> {
             while into.len() < set.len() {
                 if stop() {
@@ -149,7 +197,7 @@ mod tests {
         Cfg::whole(&json!({
             "enabled": true,
             "collect": {"keep_days": 30, "disk_share": 0.01, "window_phrases": 500, "speaker_only": true},
-            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false},
+            "train": {"target": "whisper", "blocks": 2, "rank": 8, "lr": 1e-4, "epochs_per_round": 2, "new_share_to_start": 0.1, "on_battery": false, "phrases_per_word": 2},
             "accept": {"confidence": 0.95, "resamples": 200, "check_share": 0.5, "versions_kept": 3}
         }))
         .unwrap()
@@ -169,6 +217,9 @@ mod tests {
         anew: usize,
         read_before_anew: usize,
         reads: usize,
+        /// the phrases whose vector was asked for, and those that sound unlike the rest
+        placed: Vec<PathBuf>,
+        odd: Vec<PathBuf>,
     }
 
     impl Pupil for Fake {
@@ -193,6 +244,10 @@ mod tests {
         }
         fn save(&mut self, dir: &Path) -> Result<(), String> {
             std::fs::write(dir.join("adapter"), b"learned").map_err(|e| e.to_string())
+        }
+        fn vector(&mut self, wav: &Path) -> Result<Vec<f32>, String> {
+            self.placed.push(wav.to_path_buf());
+            Ok(if self.odd.iter().any(|o| o == wav) { vec![0.0, 1.0] } else { vec![1.0, 0.0] })
         }
         fn anew(&mut self) -> Result<(), String> {
             self.anew += 1;
@@ -225,7 +280,7 @@ mod tests {
             said.insert(wav, text);
         }
         let check = Round::new(&store, &cfg(), 1).check.into_iter().map(|p| p.0).collect();
-        let fake = Fake { heard, said, steps: vec![], enough: 10, harm, check, resets: 0, anew: 0, read_before_anew: 0, reads: 0 };
+        let fake = Fake { heard, said, steps: vec![], enough: 10, harm, check, resets: 0, anew: 0, read_before_anew: 0, reads: 0, placed: vec![], odd: vec![] };
         (store, fake, Versions::new(dir.join("versions")))
     }
 
@@ -294,12 +349,41 @@ mod tests {
         assert!(versions.kept().is_empty());
     }
 
+    /// Of the many phrases of one word at most `train.phrases_per_word` are learned from, the most unlike each other;
+    /// the check keeps all of its own. A word with few phrases is not looked at.
+    #[test]
+    fn of_one_word_the_most_unlike_phrases_are_learned_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut pupil, versions) = world(dir.path(), false);
+        let mut add = |i: usize| {
+            let wav = store.keep("2026-12-21", &format!("10-00-{i:02}"), 16000, &[0.0; 16], &format!("the crate kandl number {i}")).unwrap();
+            store.mark("kandl", "rightcandle").unwrap();
+            pupil.heard.insert(wav.clone(), format!("the crate kandl number {i}"));
+            pupil.said.insert(wav, format!("the crate rightcandle number {i}"));
+        };
+        (0..30).for_each(&mut add);
+        let mut round = Round::new(&store, &cfg(), 1);
+        let of_word = |set: &[Phrase]| set.iter().map(|p| p.0.clone()).filter(|w| w.to_string_lossy().contains("2026-12-21")).collect::<Vec<_>>();
+        let (offered, check) = (of_word(&round.train), of_word(&round.check));
+        assert!(offered.len() > 4 && check.len() > 2);
+        pupil.odd = vec![offered[1].clone()];
+        // stopped while it chooses: goes on, and no vector is asked for twice
+        let asked = Cell::new(0);
+        while round.run(&mut pupil, &versions, &|| { asked.set(asked.get() + 1); asked.get() % 3 == 0 }).unwrap() == Outcome::Stopped {}
+        assert_eq!(pupil.placed, offered, "only the word with more phrases than it may have, each once");
+        let mut taught: Vec<PathBuf> = pupil.steps.iter().filter(|s| offered.contains(s)).cloned().collect();
+        taught.sort();
+        taught.dedup();
+        assert_eq!(taught, [offered[1].clone(), offered[offered.len() - 1].clone()], "the newest and the one unlike it");
+        assert_eq!(of_word(&round.check), check);
+    }
+
     #[test]
     fn with_no_word_marked_there_is_nothing_to_learn() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("learning"));
         store.keep("2026-12-20", "10-00-00", 16000, &[0.0; 16], "nobody marked a word").unwrap();
-        let mut pupil = Fake { heard: HashMap::new(), said: HashMap::new(), steps: vec![], enough: 1, harm: false, check: vec![], resets: 0, anew: 0, read_before_anew: 0, reads: 0 };
+        let mut pupil = Fake { heard: HashMap::new(), said: HashMap::new(), steps: vec![], enough: 1, harm: false, check: vec![], resets: 0, anew: 0, read_before_anew: 0, reads: 0, placed: vec![], odd: vec![] };
         let mut round = Round::new(&store, &cfg(), 1);
         assert!(matches!(round.run(&mut pupil, &Versions::new(dir.path().join("versions")), &|| false), Ok(Outcome::Rejected(_))));
         assert!(pupil.steps.is_empty());

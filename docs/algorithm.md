@@ -55,6 +55,29 @@ The network never learns from the check.
 D=T\sqcup C.
 ```
 
+A marked phrase is rare, so it is not removed by age. It leaves only for want of room, after every phrase nobody marked.
+
+Now consider one word $`b`$ with more phrases in the train part than a version is taught on.
+
+```math
+T_b=\{i\in T:\ b\ \text{known in}\ s_i\},\qquad |T_b|>m.
+```
+
+The network gives each phrase one vector, the mean over time of what its frozen part makes of the sound.
+
+```math
+z_i=\frac{1}{n_i}\sum_{\tau=1}^{n_i}\mathrm{Enc}(x_i)_\tau.
+```
+
+The newest phrase is taken first, then each time the one farthest from all taken.
+
+```math
+i_1=\max T_b,\qquad
+i_{k+1}=\arg\max_{i\in T_b}\ \min_{j\le k}\ \bigl(1-\cos(z_i,z_{i_j})\bigr),\qquad k\lt m.
+```
+
+So a new example takes the place of one that sounds like the others. The check is not thinned.
+
 ## 4. The network and what changes in it
 
 Consider the network with the weights it was downloaded with. They do not change.
@@ -176,6 +199,7 @@ The application says when to learn and when to stop. A stop is asked for between
 | `train.rank` | $`r`$ | 8 |
 | `train.lr` | step of AdamW | $`10^{-4}`$ |
 | `train.epochs_per_round` | $`E`$ | 2 |
+| `train.phrases_per_word` | $`m`$ | 10 |
 | `accept.resamples` | $`R`$ | 1000 |
 | `accept.confidence` | $`c`$ | 0.95 |
 | `accept.versions_kept` | versions kept | 3 |

@@ -10,17 +10,21 @@ pub struct Item {
     pub wav: PathBuf,
     pub bytes: u64,
     pub gold: bool,
+    /// the model that understood the talk marked words of it
+    pub marked: bool,
 }
 
 /// The phrases that leave now: those older than `keep_days`, then the oldest until the rest fits `budget_bytes`.
+/// A marked phrase has no age and leaves for want of room only, after all that are not marked.
 /// Gold phrases stay and their bytes are not counted against the budget.
 pub fn to_remove(items: &[Item], today: i64, keep_days: u32, budget_bytes: u64) -> Vec<usize> {
     let mut by_age: Vec<usize> = (0..items.len()).filter(|&i| !items[i].gold).collect();
-    by_age.sort_by_key(|&i| items[i].day);
+    by_age.sort_by_key(|&i| (items[i].marked, items[i].day));
     let mut left: u64 = by_age.iter().map(|&i| items[i].bytes).sum();
     let mut out = Vec::new();
     for i in by_age {
-        if today - items[i].day <= keep_days as i64 && left <= budget_bytes {
+        let young = items[i].marked || today - items[i].day <= i64::from(keep_days);
+        if young && left <= budget_bytes {
             break;
         }
         left -= items[i].bytes;
@@ -188,7 +192,9 @@ impl Store {
                 let wav = f.path();
                 if wav.extension().is_some_and(|x| x == "wav") {
                     let side = std::fs::metadata(wav.with_extension("json")).map_or(0, |m| m.len());
-                    out.push(Item { day: n, bytes: f.metadata().map_or(0, |m| m.len()) + side, gold: meta(&wav)["gold"] == true, wav });
+                    let m = meta(&wav);
+                    let marked = m["marks"].as_array().is_some_and(|a| !a.is_empty());
+                    out.push(Item { day: n, bytes: f.metadata().map_or(0, |m| m.len()) + side, gold: m["gold"] == true, marked, wav });
                 }
             }
         }
@@ -263,7 +269,24 @@ mod tests {
     }
 
     fn item(day: i64, bytes: u64, gold: bool) -> Item {
-        Item { day, wav: PathBuf::from(format!("{day}-{bytes}.wav")), bytes, gold }
+        Item { day, wav: PathBuf::from(format!("{day}-{bytes}.wav")), bytes, gold, marked: false }
+    }
+
+    /// A phrase with a mark is rare: its age does not count, and it leaves for want of room only after every other.
+    #[test]
+    fn a_marked_phrase_outlives_its_days_and_leaves_last_for_want_of_room() {
+        let marked = |day, bytes| Item { marked: true, ..item(day, bytes, false) };
+        let items = [marked(1, 100), item(2, 100, false), item(99, 100, false), marked(50, 100)];
+        assert_eq!(to_remove(&items, 100, 30, 1000), [1], "only the old one nobody marked");
+        assert_eq!(to_remove(&items, 100, 30, 200), [1, 2]);
+        assert_eq!(to_remove(&items, 100, 30, 100), [1, 2, 0], "then the marked ones, the oldest first");
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path());
+        let wav = s.keep("2026-01-01", "10-00-00", 16000, &[0.0; 16], "крейт кандл").unwrap();
+        s.keep("2026-01-01", "10-00-01", 16000, &[0.0; 16], "без пометки").unwrap();
+        s.mark("кандл", "candle").unwrap();
+        assert_eq!(s.expire(day_of("2026-12-20").unwrap(), 30, 1 << 20), 1);
+        assert_eq!(s.items().into_iter().map(|i| i.wav).collect::<Vec<_>>(), [wav]);
     }
 
     #[test]

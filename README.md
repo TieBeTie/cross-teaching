@@ -69,6 +69,7 @@ Now consider two versions on the check, the one in use and the candidate.
 | :--- | :--- | :--- |
 | **Mark**<br>[store.rs](src/store.rs) | $`\displaystyle\begin{aligned}&\text{was: the network labels itself}\\&\text{now: }\mu=(a\mapsto b)\ \text{from the model of the talk}\end{aligned}`$ | Truth comes from **another modality**. A doubt is no mark. |
 | **Weight**<br>[round.rs](src/round.rs) | $`\displaystyle w_t=[\,t\in K\,]`$ | Only the words known to be said are taught, not the phrase. |
+| **Choose**<br>[choose.rs](src/choose.rs) | $`\displaystyle\mathrm{next}=\arg\max_{i}\ \min_{j\ \text{chosen}}\bigl(1-\cos(z_i,z_j)\bigr)`$ | Of many phrases of one word the **most unlike** each other are taught, as [Whispering Wisely](https://arxiv.org/abs/2610.32997) chooses small sets. |
 | **Anew**<br>[round.rs](src/round.rs) | $`\displaystyle\theta^{(0)}=\theta_0,\ \text{not}\ \theta_{\rm cur}`$ | Every version starts from the network nobody taught, so one version's mistake is not the next one's start. |
 | **Split**<br>[split.rs](src/split.rs) | $`\displaystyle u(\mathrm{name})\lt q\ \Rightarrow\ C`$ | A phrase is in the check for ever. The network never learns from it. |
 | **Accept**<br>[accept.rs](src/accept.rs) | $`\displaystyle\overline{\Delta}\lt 0\ \Rightarrow\ \mathrm{accept}`$ | Better within chance is not better. Otherwise the network is what it was. |
@@ -107,6 +108,7 @@ The network is anything with these actions.
 ```rust
 pub trait Pupil {
     fn read(&mut self, wav: &Path) -> Result<String, String>;
+    fn vector(&mut self, wav: &Path) -> Result<Vec<f32>, String>;
     fn step(&mut self, wav: &Path, text: &str, known: &[Range<usize>], stop: &dyn Fn() -> bool) -> Result<Option<f64>, String>;
     fn anew(&mut self) -> Result<(), String>;
     fn save(&mut self, dir: &Path) -> Result<(), String>;
@@ -120,5 +122,5 @@ pub trait Pupil {
 - How often a model of the talk is certain enough to mark is not measured.
 - The store holds speech: 16 kHz mono phrases with their text. Another modality needs another store.
 - The check counts wrong words of the whole phrase, not of the marked words alone.
-- The set is the newest marked phrases. A better example does not yet replace a worse one.
+- Choosing the most unlike phrases was measured by others on Whisper small, with all weights trained. Here it is not measured.
 - Used in one application so far ([Daimo](https://github.com/TieBeTie/daimo)). The API may change.
